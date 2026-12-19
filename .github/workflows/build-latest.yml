@@ -1,0 +1,118 @@
+name: Build AX6 NSS (latest upstream)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  TZ: Asia/Shanghai
+  UPSTREAM_REPO: https://github.com/VIKINGYFY/immortalwrt.git
+  UPSTREAM_BRANCH: owrt
+  CFG_REPO: https://github.com/fightroad/AX6-OpenWRT.git
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+
+      - name: Free up disk space
+        uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 8192
+          swap-size-mb: 2048
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+          remove-docker-images: 'true'
+
+      - name: Show disk space
+        run: df -hT
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses-dev libssl-dev python3 python3-setuptools \
+            rsync swig unzip zlib1g-dev file wget patch subversion
+          sudo apt-get clean
+
+      - name: Clone latest upstream source (branch owrt)
+        run: |
+          git clone --depth 1 -b "$UPSTREAM_BRANCH" "$UPSTREAM_REPO" openwrt
+          echo "UPSTREAM_SHA=$(git -C openwrt rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          echo "Upstream commit: $(git -C openwrt rev-parse --short HEAD)"
+          echo "Kernel spec file:"
+          grep -h 'LINUX_VERSION' openwrt/target/linux/generic/kernel-6.18 || true
+
+      - name: Clone AX6 build config
+        run: |
+          git clone --depth 1 "$CFG_REPO" ax6cfg
+          echo "CFG_SHA=$(git -C ax6cfg rev-parse --short HEAD)" >> "$GITHUB_ENV"
+
+      - name: Update and install feeds
+        working-directory: ./openwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Apply config, files and diy.sh
+        run: |
+          cp ax6cfg/AX6-IPQ/.config openwrt/.config
+          if [ -d ax6cfg/AX6-IPQ/files ]; then cp -r ax6cfg/AX6-IPQ/files openwrt/files; fi
+          cd openwrt
+          bash "$GITHUB_WORKSPACE/ax6cfg/AX6-IPQ/diy.sh"
+
+      - name: Prepare config and download packages
+        working-directory: ./openwrt
+        run: |
+          make defconfig
+          sed -i 's/^CONFIG_KERNEL_WERROR=y$/# CONFIG_KERNEL_WERROR is not set/' .config
+          make defconfig
+          grep -E '^CONFIG_KERNEL_WERROR' .config || true
+          make download -j8 || make download -j1 || true
+          find dl -size -1024c -exec ls -l {} \;
+          find dl -size -1024c -exec rm -f {} \;
+
+      - name: Compile firmware
+        working-directory: ./openwrt
+        run: |
+          echo "Compiling with $(nproc) threads"
+          make -j"$(nproc)" || make -j1 || make -j1 V=s
+
+      - name: Collect firmware
+        run: |
+          mkdir -p upload
+          find openwrt/bin/targets -type f \( -name '*.ubi' -o -name '*.bin' \) -exec cp -v {} upload/ \;
+          {
+            echo "build_time=$(date '+%Y-%m-%d %H:%M:%S %Z')"
+            echo "upstream_repo=VIKINGYFY/immortalwrt"
+            echo "upstream_branch=$UPSTREAM_BRANCH"
+            echo "upstream_commit=$UPSTREAM_SHA"
+            echo "config_repo=fightroad/AX6-OpenWRT"
+            echo "config_commit=$CFG_SHA"
+            grep -h 'LINUX_VERSION' openwrt/target/linux/generic/kernel-6.18 || true
+          } > upload/BUILD_INFO.txt
+          cd upload
+          sha256sum * | tee SHA256SUMS.txt
+          ls -l
+
+      - name: Get build tag
+        run: echo "TAG=AX6_NSS_$(date '+%Y%m%d%H%M%S')" >> "$GITHUB_ENV"
+
+      - name: Upload firmware to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: AX6 NSS ${{ env.TAG }}
+          body_path: upload/BUILD_INFO.txt
+          files: upload/*
+          token: ${{ secrets.GITHUB_TOKEN }}
