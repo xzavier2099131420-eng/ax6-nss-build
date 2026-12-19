@@ -81,6 +81,28 @@ jobs:
           cd openwrt
           bash "$GITHUB_WORKSPACE/ax6cfg/AX6-IPQ/diy.sh"
 
+      - name: Patch kmod file clash (nf_conntrack_bridge)
+        run: |
+          python3 - <<'PY'
+          import re
+          p = 'openwrt/include/netfilter.mk'
+          s = open(p).read()
+          s2, n = re.subn(r'^.*NFT_BRIDGE,CONFIG_NF_CONNTRACK_BRIDGE.*\n', '', s, flags=re.M)
+          assert n == 1, f'nf_conntrack_bridge line not found in netfilter.mk (n={n})'
+          open(p, 'w').write(s2)
+          p = 'openwrt/package/kernel/linux/modules/netfilter.mk'
+          s = open(p).read()
+          m = re.search(r'define KernelPackage/nft-bridge\b.*?\nendef', s, re.S)
+          assert m, 'nft-bridge block not found'
+          blk = m.group(0)
+          assert 'DEPENDS:=+kmod-nft-core\n' in blk, 'unexpected nft-bridge DEPENDS'
+          nb = blk.replace('DEPENDS:=+kmod-nft-core\n', 'DEPENDS:=+kmod-nft-core +kmod-nf-conntrack-bridge\n')
+          assert s.count(blk) == 1
+          open(p, 'w').write(s.replace(blk, nb))
+          print('PATCH OK: nf_conntrack_bridge.ko now packaged only by kmod-nf-conntrack-bridge')
+          PY
+          grep -n 'CONFIG_NF_CONNTRACK_BRIDGE' openwrt/include/netfilter.mk || echo 'removed from include/netfilter.mk'
+
       - name: Prepare config and download packages
         working-directory: ./openwrt
         run: |
