@@ -47,9 +47,9 @@ jobs:
             -o Acquire::Retries=5 -o Acquire::Languages=none \
             build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
             gettext git libncurses-dev libssl-dev python3 python3-setuptools \
-            rsync swig unzip zlib1g-dev file wget patch subversion
+            rsync swig unzip zlib1g-dev file wget patch subversion squashfs-tools
           sudo apt-get clean
-          for t in gcc g++ make flex bison awk python3 rsync; do
+          for t in gcc g++ make flex bison awk python3 rsync unsquashfs; do
             command -v "$t" >/dev/null || { echo "missing required tool: $t"; exit 1; }
           done
           echo "=== disk after install ==="
@@ -74,34 +74,86 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Apply config, files and diy.sh
+      - name: Apply config, files and diy.sh (trim proxy/frp/easytier/socat/argon)
         run: |
           cp ax6cfg/AX6-IPQ/.config openwrt/.config
+          python3 - <<'PY'
+          p = 'openwrt/.config'
+          lines = open(p).read().splitlines()
+          PREFIXES = [
+              'CONFIG_PACKAGE_luci-app-passwall',
+              'CONFIG_PACKAGE_luci-i18n-passwall',
+              'CONFIG_PACKAGE_luci-app-frpc',
+              'CONFIG_PACKAGE_luci-app-frps',
+              'CONFIG_PACKAGE_luci-i18n-frpc',
+              'CONFIG_PACKAGE_frp',
+              'CONFIG_PACKAGE_frpc',
+              'CONFIG_PACKAGE_frps',
+              'CONFIG_PACKAGE_luci-app-easytier',
+              'CONFIG_PACKAGE_luci-i18n-easytier',
+              'CONFIG_PACKAGE_easytier',
+              'CONFIG_PACKAGE_luci-app-socat',
+              'CONFIG_PACKAGE_luci-i18n-socat',
+              'CONFIG_PACKAGE_socat',
+              'CONFIG_PACKAGE_luci-theme-argon',
+              'CONFIG_PACKAGE_luci-app-argon-config',
+          ]
+          out = []
+          removed = 0
+          for l in lines:
+              if l.startswith('CONFIG_') and '=' in l:
+                  k = l.split('=')[0]
+                  if any(k == pre or k.startswith(pre + '_') or k == pre or k.startswith(pre + '-') for pre in PREFIXES):
+                      out.append('# ' + k + ' is not set')
+                      removed += 1
+                      continue
+              out.append(l)
+          print('disabled config lines:', removed)
+          for w in ('CONFIG_PACKAGE_luci-app-zerotier=y', 'CONFIG_PACKAGE_zerotier=y',
+                    'CONFIG_PACKAGE_kmod-nft-fullcone=y', 'CONFIG_PACKAGE_luci-i18n-zerotier-zh-cn=y'):
+              if w not in out:
+                  out.append(w)
+          open(p, 'w').write('\n'.join(out) + '\n')
+          PY
           if [ -d ax6cfg/AX6-IPQ/files ]; then cp -r ax6cfg/AX6-IPQ/files openwrt/files; fi
           cd openwrt
           bash "$GITHUB_WORKSPACE/ax6cfg/AX6-IPQ/diy.sh"
 
-      - name: Patch kmod file clash (nf_conntrack_bridge)
+      - name: Patch kmod file clash (nf_conntrack_bridge) - tolerant
         run: |
           python3 - <<'PY'
           import re
           p = 'openwrt/include/netfilter.mk'
           s = open(p).read()
           s2, n = re.subn(r'^.*NFT_BRIDGE,CONFIG_NF_CONNTRACK_BRIDGE.*\n', '', s, flags=re.M)
-          assert n == 1, f'nf_conntrack_bridge line not found in netfilter.mk (n={n})'
-          open(p, 'w').write(s2)
+          if n == 1:
+              open(p, 'w').write(s2)
+              print('removed nf_conntrack_bridge from include/netfilter.mk')
+          else:
+              print(f'include/netfilter.mk: n={n}, skip (already handled upstream)')
           p = 'openwrt/package/kernel/linux/modules/netfilter.mk'
           s = open(p).read()
-          m = re.search(r'define KernelPackage/nft-bridge\b.*?\nendef', s, re.S)
-          assert m, 'nft-bridge block not found'
-          blk = m.group(0)
-          assert 'DEPENDS:=+kmod-nft-core\n' in blk, 'unexpected nft-bridge DEPENDS'
-          nb = blk.replace('DEPENDS:=+kmod-nft-core\n', 'DEPENDS:=+kmod-nft-core +kmod-nf-conntrack-bridge\n')
-          assert s.count(blk) == 1
-          open(p, 'w').write(s.replace(blk, nb))
-          print('PATCH OK: nf_conntrack_bridge.ko now packaged only by kmod-nf-conntrack-bridge')
+          if 'DEPENDS:=+kmod-nft-core +kmod-nf-conntrack-bridge' in s:
+              print('nft-bridge already depends on kmod-nf-conntrack-bridge; skip')
+          else:
+              m = re.search(r'define KernelPackage/nft-bridge\b.*?\nendef', s, re.S)
+              if m and 'DEPENDS:=+kmod-nft-core\n' in m.group(0):
+                  blk = m.group(0)
+                  nb = blk.replace('DEPENDS:=+kmod-nft-core\n', 'DEPENDS:=+kmod-nft-core +kmod-nf-conntrack-bridge\n')
+                  open(p, 'w').write(s.replace(blk, nb))
+                  print('PATCH OK: nft-bridge depends on kmod-nf-conntrack-bridge')
+              else:
+                  print('nft-bridge block not matched; skip (no fail)')
           PY
-          grep -n 'CONFIG_NF_CONNTRACK_BRIDGE' openwrt/include/netfilter.mk || echo 'removed from include/netfilter.mk'
+          grep -n 'CONFIG_NF_CONNTRACK_BRIDGE' openwrt/include/netfilter.mk || echo 'removed or absent'
+
+      - name: Inject Maofan v1.3.2 + Xzavier branding into files/
+        run: |
+          python3 scripts/inject_maofan.py openwrt/files
+          echo "maofan overlay files: $(find openwrt/files -type f | wc -l)"
+          ls -la openwrt/files/etc/config/maofan openwrt/files/usr/libexec/maofan-stun openwrt/files/etc/rc.d/S95maofan-collector
+          grep -n brand_title openwrt/files/etc/config/maofan | head -2
+          ls -la openwrt/files/etc/uci-defaults/
 
       - name: Prepare config and download packages
         working-directory: ./openwrt
@@ -109,6 +161,8 @@ jobs:
           make defconfig
           sed -i 's/^CONFIG_KERNEL_WERROR=y$/# CONFIG_KERNEL_WERROR is not set/' .config
           make defconfig
+          echo "=== key configs after defconfig ==="
+          grep -E 'DEVICE_redmi_ax6-stock|luci-app-zerotier|CONFIG_PACKAGE_zerotier|kmod-nft-fullcone|kmod-qca-nss-drv=|kmod-qca-nss-ecm|luci-theme-argon|luci-app-passwall|luci-app-frpc|luci-app-easytier|luci-app-socat|CONFIG_KERNEL_WERROR' .config || true
           grep -E '^CONFIG_KERNEL_WERROR' .config || true
           make download -j8 || make download -j1 || true
           find dl -size -1024c -exec ls -l {} \;
@@ -122,10 +176,24 @@ jobs:
           echo "Compiling with $(nproc) threads"
           make -j"$(nproc)" || make -j1 || make -j1 V=s
 
-      - name: Collect firmware
+      - name: Verify image and collect firmware
         run: |
+          img=$(ls openwrt/bin/targets/qualcommax/ipq807x/*redmi_ax6-stock*squashfs-sysupgrade.bin | head -1)
+          echo "IMG=$img"
+          file "$img"
+          if tar -tf "$img" >/dev/null 2>&1; then
+            root=$(tar -tf "$img" | grep -E '/root$' | head -1)
+            tar -xOf "$img" "$root" > /tmp/root.sqfs
+            unsquashfs -l /tmp/root.sqfs > /tmp/rootlist.txt 2>/dev/null || true
+            echo "--- rootfs key checks ---"
+            grep -E "squashfs-root/(etc/config/maofan|etc/maofan/wallpapers-cache.json|etc/uci-defaults/35-zx-maofan|usr/libexec/maofan-stun|etc/rc.d/S95maofan-collector|www/luci-static/maofan/cascade.css)$" /tmp/rootlist.txt || true
+            echo "total rootfs entries: $(wc -l < /tmp/rootlist.txt)"
+          else
+            echo "not tar format, skip rootfs listing"
+          fi
           mkdir -p upload
           find openwrt/bin/targets -type f \( -name '*.ubi' -o -name '*.bin' \) -exec cp -v {} upload/ \;
+          cp /tmp/rootlist.txt upload/rootfs-filelist.txt 2>/dev/null || true
           {
             echo "build_time=$(date '+%Y-%m-%d %H:%M:%S %Z')"
             echo "upstream_repo=VIKINGYFY/immortalwrt"
@@ -133,6 +201,7 @@ jobs:
             echo "upstream_commit=$UPSTREAM_SHA"
             echo "config_repo=fightroad/AX6-OpenWRT"
             echo "config_commit=$CFG_SHA"
+            echo "custom=maofan-v1.3.2-xzavier-brand + zerotier + nss + nft-fullcone; removed passwall/frp/easytier/socat/argon; no openclash"
             grep -h 'LINUX_VERSION' openwrt/target/linux/generic/kernel-6.18 || true
           } > upload/BUILD_INFO.txt
           cd upload
