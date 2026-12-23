@@ -109,8 +109,24 @@ jobs:
                       continue
               out.append(l)
           print('disabled config lines:', removed)
-          for w in ('CONFIG_PACKAGE_luci-app-zerotier=y', 'CONFIG_PACKAGE_zerotier=y',
-                    'CONFIG_PACKAGE_kmod-nft-fullcone=y', 'CONFIG_PACKAGE_luci-i18n-zerotier-zh-cn=y'):
+          # Switch board: redmi_ax6-stock (Tianling/stock layout) -> redmi_ax6 (u-boot_mod layout: ubi_kernel+rootfs)
+          for d in ('CONFIG_TARGET_qualcommax_ipq807x_DEVICE_redmi_ax6-stock=y',
+                    'CONFIG_TARGET_DEVICE_qualcommax_ipq807x_DEVICE_redmi_ax6-stock=y'):
+              out = ['# ' + d[:-2] + ' is not set' if l == d else l for l in out]
+          for d in ('CONFIG_TARGET_qualcommax_ipq807x_DEVICE_redmi_ax6=y',
+                    'CONFIG_TARGET_DEVICE_qualcommax_ipq807x_DEVICE_redmi_ax6=y'):
+              if d not in out:
+                  out.append(d)
+          ADD = ('CONFIG_PACKAGE_luci-app-zerotier=y', 'CONFIG_PACKAGE_zerotier=y',
+                 'CONFIG_PACKAGE_kmod-nft-fullcone=y', 'CONFIG_PACKAGE_luci-i18n-zerotier-zh-cn=y',
+                 'CONFIG_PACKAGE_luci-app-ttyd=y', 'CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y',
+                 'CONFIG_PACKAGE_luci-app-wol=y', 'CONFIG_PACKAGE_luci-i18n-wol-zh-cn=y',
+                 'CONFIG_PACKAGE_luci-app-watchcat=y', 'CONFIG_PACKAGE_luci-i18n-watchcat-zh-cn=y',
+                 'CONFIG_PACKAGE_luci-app-cpufreq=y', 'CONFIG_PACKAGE_luci-i18n-cpufreq-zh-cn=y',
+                 'CONFIG_PACKAGE_tcpdump=y', 'CONFIG_PACKAGE_htop=y',
+                 'CONFIG_PACKAGE_luci-app-udpxy=y', 'CONFIG_PACKAGE_luci-i18n-udpxy-zh-cn=y',
+                 'CONFIG_PACKAGE_luci-app-msd_lite=y', 'CONFIG_PACKAGE_luci-i18n-msd_lite-zh-cn=y')
+          for w in ADD:
               if w not in out:
                   out.append(w)
           open(p, 'w').write('\n'.join(out) + '\n')
@@ -162,7 +178,7 @@ jobs:
           sed -i 's/^CONFIG_KERNEL_WERROR=y$/# CONFIG_KERNEL_WERROR is not set/' .config
           make defconfig
           echo "=== key configs after defconfig ==="
-          grep -E 'DEVICE_redmi_ax6-stock|luci-app-zerotier|CONFIG_PACKAGE_zerotier|kmod-nft-fullcone|kmod-qca-nss-drv=|kmod-qca-nss-ecm|luci-theme-argon|luci-app-passwall|luci-app-frpc|luci-app-easytier|luci-app-socat|CONFIG_KERNEL_WERROR' .config || true
+          grep -E 'DEVICE_redmi_ax6=|DEVICE_redmi_ax6-stock|luci-app-zerotier|CONFIG_PACKAGE_zerotier|kmod-nft-fullcone|kmod-qca-nss-drv=|kmod-qca-nss-ecm|luci-theme-argon|luci-app-passwall|luci-app-frpc|luci-app-easytier|luci-app-socat|CONFIG_KERNEL_WERROR' .config || true
           grep -E '^CONFIG_KERNEL_WERROR' .config || true
           make download -j8 || make download -j1 || true
           find dl -size -1024c -exec ls -l {} \;
@@ -178,7 +194,7 @@ jobs:
 
       - name: Verify image and collect firmware
         run: |
-          img=$(ls openwrt/bin/targets/qualcommax/ipq807x/*redmi_ax6-stock*squashfs-sysupgrade.bin | head -1)
+          img=$(ls openwrt/bin/targets/qualcommax/ipq807x/*redmi_ax6-squashfs-sysupgrade.bin | head -1)
           echo "IMG=$img"
           file "$img"
           if tar -tf "$img" >/dev/null 2>&1; then
@@ -201,7 +217,8 @@ jobs:
             echo "upstream_commit=$UPSTREAM_SHA"
             echo "config_repo=fightroad/AX6-OpenWRT"
             echo "config_commit=$CFG_SHA"
-            echo "custom=maofan-v1.3.2-xzavier-brand + zerotier + nss + nft-fullcone; removed passwall/frp/easytier/socat/argon; no openclash"
+            echo "target_device=redmi_ax6 (non-stock, u-boot_mod layout: ubi_kernel+rootfs)"
+            echo "custom=maofan-v1.3.2-xzavier-brand + zerotier + nss + nft-fullcone; removed passwall/frp/easytier/socat/argon; no openclash; added ttyd/wol/watchcat/cpufreq/tcpdump/htop/udpxy/msd_lite; board redmi_ax6 (uboot_mod)"
             grep -h 'LINUX_VERSION' openwrt/target/linux/generic/kernel-6.18 || true
           } > upload/BUILD_INFO.txt
           cd upload
